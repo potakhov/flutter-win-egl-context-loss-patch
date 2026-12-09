@@ -1,0 +1,17 @@
+diff --git a/engine/src/flutter/shell/platform/common/accessibility_bridge.cc b/engine/src/flutter/shell/platform/common/accessibility_bridge.cc
+index e4cda5b14ad..649425e2957 100644
+--- a/engine/src/flutter/shell/platform/common/accessibility_bridge.cc
++++ b/engine/src/flutter/shell/platform/common/accessibility_bridge.cc
+@@ -245,8 +245,10 @@ AccessibilityBridge::CreateRemoveReparentedNodesUpdate() {
+       auto iter = std::find(parent->child_ids.begin(), parent->child_ids.end(),
+                             child_id);
+ 
+-      assert(iter != parent->child_ids.end());
+-      parent->child_ids.erase(iter);
++      // Release builds drop the assert; erase(end()) is undefined.
++      if (iter != parent->child_ids.end()) {
++        parent->child_ids.erase(iter);
++      }
+     }
+   }
+ 

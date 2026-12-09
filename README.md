@@ -57,6 +57,26 @@ The pollable flag is set unconditionally and first; notification is attempted af
 and retried on a later EGL failure if delivery failed, so a single dropped post is not
 permanent.
 
+## The patches
+
+`patch-and-build.ps1` applies every `0*.patch` in this folder, in name order.
+
+| Patch | Change |
+| --- | --- |
+| `0001-windows-report-egl-context-loss.patch` | The context-loss exports above. |
+| `0002-accessibility-bridge-reparent-erase.patch` | `AccessibilityBridge::CreateRemoveReparentedNodesUpdate` erases a reparented child from its old parent's list behind an `assert`. Release builds drop the assert, so when the child is already gone it calls `erase(end())` and crashes in `memcpy`. Unfixed upstream as of 3.50.2. |
+
+## Renderer
+
+From 3.50 Impeller is the default renderer on Windows. It still renders through the
+embedder's EGL surfaces, so a lost context still reaches `LogEGLError`. A project that has
+to stay on Skia sets it in the runner's `main.cpp`:
+
+```cpp
+flutter::DartProject project(L"data");
+project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
+```
+
 ## Requirements
 
 - Windows x64
@@ -72,9 +92,9 @@ permanent.
 
 ## Usage
 
-1. Download the SDK archive matching the patch - currently **3.44.8**:
+1. Download the SDK archive matching the patches - currently **3.50.2**:
 
-   <https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.44.8-stable.zip>
+   <https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.2-stable.zip>
 
 2. Unzip it. The archive contains a top-level `flutter` folder, so extracting to `C:\src`
    gives `C:\src\flutter`.
@@ -86,8 +106,8 @@ permanent.
    ```
 
 The script validates the SDK, fetches `depot_tools`, runs `gclient sync`, applies the
-patch, builds `host_release`, and verifies the built DLL actually exports the new symbols.
-It is safe to re-run: an already-applied patch is detected and skipped.
+patches, builds `host_release`, and verifies the built DLL actually exports the new symbols.
+It is safe to re-run: a patch that is already applied is detected and skipped.
 
 | Switch | Purpose |
 | --- | --- |
@@ -161,18 +181,23 @@ what makes this work without a separate clone. Verified against 3.44.8: 22,212 e
 If you use a checkout whose `.git` has been stripped, clone instead:
 
 ```powershell
-git clone --branch 3.44.8 https://github.com/flutter/flutter.git
+git clone --branch 3.50.2 https://github.com/flutter/flutter.git
 ```
 
-## Regenerating the patch for a newer SDK
+## Regenerating the patches for a newer SDK
+
+Apply them to the new checkout (`git apply` tolerates moved lines), then write each one
+back from the result:
 
 ```powershell
-git -C <flutter-root> diff -- engine/src/flutter/shell/platform/windows > 0001-windows-report-egl-context-loss.patch
+git -C <flutter-root> diff --output=0001-windows-report-egl-context-loss.patch -- engine/src/flutter/shell/platform/windows
+git -C <flutter-root> diff --output=0002-accessibility-bridge-reparent-erase.patch -- engine/src/flutter/shell/platform/common/accessibility_bridge.cc
 ```
 
-Then update `$ExpectedVersion` at the top of `patch-and-build.ps1`. The patched functions
-are small and self-contained, so the patch has a fair chance of applying to nearby versions
-unchanged; the script warns on a version mismatch rather than refusing outright.
+Use `--output` rather than PowerShell redirection, which re-encodes the file. Then update
+`$ExpectedVersion` at the top of `patch-and-build.ps1`. The patched functions are small and
+self-contained, so the patches have a fair chance of applying to nearby versions unchanged;
+the script warns on a version mismatch rather than refusing outright.
 
 ## Testing it
 

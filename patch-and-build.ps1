@@ -1,23 +1,25 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Patches a Flutter SDK's Windows embedder to report graphics-context loss, then builds
-    the engine so a project can be built against it.
+    Patches a Flutter SDK's Windows engine, then builds it so a project can be built
+    against it.
 
 .DESCRIPTION
-    Stock Flutter has no detection and no recovery for EGL_CONTEXT_LOST on Windows. When a
-    GPU driver resets, the rasterizer stops drawing permanently while the message loop and
-    the Dart isolate carry on, so the window freezes with no other symptom and no way for
-    the app to find out. This patch adds two exports that let the host be told:
+    Applies every 0*.patch beside this script, in name order:
 
-        FlutterDesktopSetGraphicsContextLostNotification(hwnd, message)
-        FlutterDesktopIsGraphicsContextLost()
+      0001  Report graphics-context loss. Stock Flutter has no detection and no recovery
+            for EGL_CONTEXT_LOST on Windows: when a GPU driver resets, the rasterizer stops
+            drawing permanently while the message loop and the Dart isolate carry on. Adds
+                FlutterDesktopSetGraphicsContextLostNotification(hwnd, message)
+                FlutterDesktopIsGraphicsContextLost()
+      0002  Fix a release-build crash in the accessibility bridge when a reparented child
+            is no longer in its old parent's child list.
 
-    See README.md for the background and example\ for how to use them.
+    See README.md for the background and example\ for how to use the new exports.
 
 .PARAMETER FlutterRoot
     The unzipped Flutter SDK - the folder containing bin\flutter.bat. Unzipping
-    flutter_windows_3.44.8-stable.zip into C:\src gives C:\src\flutter, so that is the
+    flutter_windows_3.50.2-stable.zip into C:\src gives C:\src\flutter, so that is the
     path to pass.
 
 .PARAMETER DepotTools
@@ -51,10 +53,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $started = [System.Diagnostics.Stopwatch]::StartNew()
 
-# The SDK version this patch was generated against. A different version is not
+# The SDK version the patches were generated against. A different version is not
 # automatically wrong - the patched functions are small and self-contained - but the
 # context lines may not match, so say so before git apply fails with something cryptic.
-$ExpectedVersion = '3.44.8'
+$ExpectedVersion = '3.50.2'
 
 function Write-Step([string]$Message) {
     Write-Host ''
@@ -158,6 +160,10 @@ if (Test-Path $versionJson) {
 elseif (Test-Path $versionFile) {
     $actualVersion = (Get-Content $versionFile -Raw).Trim()
 }
+else {
+    # A fresh clone has neither until flutter has run once; the checked-out tag says it.
+    $actualVersion = & git -C $FlutterRoot describe --tags --exact-match 2>$null
+}
 
 if (-not $actualVersion) {
     Write-Warn "Could not determine the SDK version (expected $ExpectedVersion)."
@@ -170,11 +176,13 @@ else {
     Write-Warn 'If the patch does not apply, that mismatch is why.'
 }
 
-$PatchFile = Join-Path $PSScriptRoot '0001-windows-report-egl-context-loss.patch'
-if (-not (Test-Path $PatchFile)) {
-    Fail "Patch file not found next to this script: $PatchFile"
+$PatchFiles = @(Get-ChildItem -Path $PSScriptRoot -Filter '0*.patch' | Sort-Object Name)
+if ($PatchFiles.Count -eq 0) {
+    Fail "No 0*.patch files found next to this script ($PSScriptRoot)."
 }
-Write-Ok "Patch:        $PatchFile"
+foreach ($patch in $PatchFiles) {
+    Write-Ok "Patch:        $($patch.Name)"
+}
 
 # Resolve git BEFORE depot_tools goes on PATH. depot_tools ships a git.bat shim that runs
 # git through cmd, which changes how its output is surfaced; asking for git.exe explicitly
@@ -290,19 +298,23 @@ else {
 
 # ------------------------------------------------------------------------- apply the patch
 
-Write-Step 'Applying the patch'
+Write-Step 'Applying the patches'
 
-# --reverse --check succeeds only when the patch is already present, which makes re-runs
-# safe: this script is expected to be run again after a sync failure or an SDK refresh.
-# It is EXPECTED to fail (noisily, on stderr) on an unpatched tree - hence -Quiet and
-# Invoke-Native rather than calling git directly.
-$reverseCheck = Invoke-Native -FilePath $GitExe -Quiet `
-    -Arguments @('-C', $FlutterRoot, 'apply', '--reverse', '--check', $PatchFile)
+foreach ($patch in $PatchFiles) {
+    $PatchFile = $patch.FullName
 
-if ($reverseCheck -eq 0) {
-    Write-Ok 'already applied - nothing to do'
-}
-else {
+    # --reverse --check succeeds only when the patch is already present, which makes re-runs
+    # safe: this script is expected to be run again after a sync failure or an SDK refresh.
+    # It is EXPECTED to fail (noisily, on stderr) on an unpatched tree - hence -Quiet and
+    # Invoke-Native rather than calling git directly.
+    $reverseCheck = Invoke-Native -FilePath $GitExe -Quiet `
+        -Arguments @('-C', $FlutterRoot, 'apply', '--reverse', '--check', $PatchFile)
+
+    if ($reverseCheck -eq 0) {
+        Write-Ok "$($patch.Name): already applied - nothing to do"
+        continue
+    }
+
     $forwardCheck = Invoke-Native -FilePath $GitExe -Quiet `
         -Arguments @('-C', $FlutterRoot, 'apply', '--check', $PatchFile)
 
@@ -312,7 +324,7 @@ else {
         $null = Invoke-Native -FilePath $GitExe `
             -Arguments @('-C', $FlutterRoot, 'apply', '--check', $PatchFile)
         Fail @"
-The patch does not apply cleanly to this SDK.
+$($patch.Name) does not apply cleanly to this SDK.
 Most likely the SDK version differs from $ExpectedVersion. Regenerate the patch against
 this version, or use an SDK matching it.
 "@
@@ -321,9 +333,9 @@ this version, or use an SDK matching it.
     $applied = Invoke-Native -FilePath $GitExe `
         -Arguments @('-C', $FlutterRoot, 'apply', $PatchFile)
     if ($applied -ne 0) {
-        Fail "git apply failed with exit code $applied"
+        Fail "git apply of $($patch.Name) failed with exit code $applied"
     }
-    Write-Ok 'patch applied'
+    Write-Ok "$($patch.Name): applied"
 }
 
 # -------------------------------------------------------------------------- build the engine
